@@ -1,171 +1,123 @@
-# SecureEvent 🎟
+# SecureEvent / quadGuard
+CS-353 Information Security · Flask + psycopg2 + PostgreSQL (Supabase).
 
-**CS-353 Information Security** | Flask + Supabase (PostgreSQL) | 2026
+Students register for events and show a flight-bound rotating QR at check-in. Organizers manage their own events; admins can manage all events. The three chosen categories use **OWASP Top 10:2021** terminology: A02 Cryptographic Failures (+ A04 Insecure Design), A01 Broken Access Control and A03 Injection.
 
-> A university event-management system with a live **Vulnerable ↔ Secure** toggle for viva demonstrations.
+## Setup
+Use Python 3.11 or 3.12 for the pinned original psycopg2/bcrypt wheels.
 
----
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+python -c "import secrets; print(secrets.token_hex(32)); print(secrets.token_hex(32))"
+```
 
-## 👥 Team
+Put the two independently generated values into SECRET_KEY and TICKET_KEY. Fill DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and DB_NAME from Supabase's **Session Pooler** connection details. Keep the free IPv4 pooler, normally port 5432; no paid IPv4 add-on is needed.
 
-| Member | Role |
+| Variable | Purpose / default |
 |---|---|
-| Muhammad Abdullah Rishi | [M1] Core app & DB schema |
-| Muhammad Amein | [M2] Auth & access control |
-| Laiba Naeem | [M3] Tickets, audit log, STRIDE, testing |
+| DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME | PostgreSQL pooler connection; TLS required |
+| SECRET_KEY | Flask signed-session key, required, random 32+ characters |
+| TICKET_KEY | Independent HMAC key, required, random 32+ characters |
+| SECURE_MODE | true by default; false enables only the three classroom weaknesses |
+| FLIGHT_API_ENABLED | **false by default** for reliable offline demos |
+| SESSION_COOKIE_SECURE | false for local HTTP; true when served over HTTPS |
+| OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET | Optional OAuth2 client credentials |
+| OPENSKY_ACCESS_TOKEN | Optional current bearer token instead of client credentials |
+| DEMO_PASSWORD | Optional local seed/demo password; otherwise requested privately |
 
----
+No OpenSky credentials are required with FLIGHT_API_ENABLED=false. It generates a QG + three-digit callsign and random six-hex ICAO24. With the flag true, optional OAuth2 credentials authenticate the API call; failures, malformed data, empty results and timeouts fall back automatically. Requests share a three-second timeout budget, though DNS/socket behaviour can exceed an exact wall-clock deadline. Check-in never calls OpenSky. See the [official OpenSky authentication documentation](https://openskynetwork.github.io/opensky-api/rest.html#authentication).
 
-## 🔐 Security Features
+### Database
+For a fresh database, run schema.sql in Supabase SQL Editor. For an existing database:
+1. Back up the database and stop Flask.
+2. Run migrate.sql. It removes audit_log and lockout columns and adds nullable flight fields for legacy rows.
+3. Set SECURE_MODE=true and run `python reissue_tickets.py`. It fills missing/invalid fields locally without OpenSky and preserves cancelled/used state.
+4. Run the final NOT NULL and secret-length constraint statements listed in migrate.sql after backfill.
+5. Old plaintext demo passwords are not accepted as secure credentials. Reset those accounts to bcrypt hashes using the shared hash_password function if any remain.
 
-| Feature | OWASP Category | CIA Goal |
-|---|---|---|
-| bcrypt password hashing (rounds=12) | Cryptographic Failures | Confidentiality |
-| Parameterized SQL queries | Injection | Integrity |
-| Account lockout after 5 failed attempts | Authentication Failures | Availability |
-| HttpOnly + SameSite session cookies | Authentication Failures | Confidentiality |
-| RBAC decorators (server-side session) | Broken Access Control | Confidentiality |
-| Object-level ownership check on tickets | Broken Access Control | Confidentiality |
-| HMAC-SHA256 signed ticket codes | Cryptographic Failures | Integrity |
-| Atomic one-time check-in | Insecure Design | Integrity |
-| Insert-only audit log | Logging & Monitoring Failures | Integrity |
-| Rate limiting (Flask-Limiter) | Authentication Failures | Availability |
-| Server-side input validation | Injection | Integrity |
+The optional least-privilege role and backend-only RLS policies are commented in schema.sql, with pooler username instructions. It is not enabled automatically. Fresh tables use RLS without browser Data API policies; Flask uses a trusted direct SQL connection. See [Supabase RLS documentation](https://supabase.com/docs/guides/database/postgres/row-level-security).
 
----
-
-## 🗂 Project Structure
-
-```
-secureevent/
-├── app.py           # Flask routes + rate-limiter
-├── config.py        # SECURE_MODE flag and secrets
-├── db.py            # Supabase/PostgreSQL connection helper
-├── security.py      # All security primitives
-├── schema.sql       # PostgreSQL schema (run once in Supabase)
-├── demo_attacks.py  # Step 13 attack demo script
-├── requirements.txt
-├── .env.example     # Template — copy to .env and fill in
-├── .gitignore
-└── templates/       # Jinja2 + TailwindCSS templates
-    ├── base.html
-    ├── login.html / register.html
-    ├── events.html / new_event.html
-    ├── my_tickets.html / ticket.html
-    ├── checkin.html / attendees.html
-    ├── audit.html / admin_users.html
-    └── 403.html / 404.html / 429.html
-```
-
----
-
-## ⚙️ Setup
-
-### 1. Clone & create virtual environment
-
-```bash
-git clone <your-repo-url>
-cd secureevent
-
-python -m venv venv
-venv\Scripts\activate          # Windows
-# source venv/bin/activate    # Linux / Mac
-
-pip install -r requirements.txt
-```
-
-### 2. Configure environment variables
-
-```bash
-cp .env.example .env
-# Edit .env with your Supabase credentials and generated keys
-```
-
-Generate secret keys:
-```bash
-python -c "import secrets; print(secrets.token_hex(32))"
-```
-
-### 3. Set up the database
-
-1. Go to your **Supabase Dashboard → SQL Editor**
-2. Paste and run the contents of `schema.sql`
-3. Optionally insert a seed admin account (see the comment at the bottom of `schema.sql`)
-
-Get your **connection details** from:  
-`Supabase Dashboard → Settings → Database → Connection parameters`
-
-### 4. Run the app
-
-```bash
+### Seed and run
+```powershell
+python seed.py
 python app.py
 ```
+Open [SecureEvent](http://127.0.0.1:5000). seed.py creates four accounts with the password you supply; existing users are not overwritten:
 
-Open → [http://127.0.0.1:5000](http://127.0.0.1:5000)
+| Email | Role |
+|---|---|
+| demo.admin@secureevent.local | admin |
+| demo.organizer@secureevent.local | organizer |
+| demo.student1@secureevent.local | student |
+| demo.student2@secureevent.local | student |
 
----
+Public signup always creates a student. There is no role-selection or role-changing UI.
 
-## 🎭 SECURE_MODE Demo Toggle
+## Before/after demonstrations
+Edit SECURE_MODE in .env and **restart Flask**. Shell environment variables take precedence over .env. Keep FLIGHT_API_ENABLED=false. Run one mode at a time using the same DB settings as the server:
 
-Edit `.env`:
-
-```ini
-SECURE_MODE=true    # All defences active
-SECURE_MODE=false   # Intentionally vulnerable (demo only)
+```powershell
+# With SECURE_MODE=false and a restarted server:
+python demo_attacks.py --mode vulnerable
+# Then set SECURE_MODE=true, restart and run:
+python demo_attacks.py --mode secure
 ```
 
-Restart the server after changing the flag. A colour banner at the top of every page shows the current mode.
+The script uses the seeded organizer and two students, creates its own future events and registrations, and checks actual HTTP responses. It modifies only its newly created ticket's flight/event fields for tamper checks, restoring them in finally blocks. Demo events remain for inspection. It prints PASS/FAIL and exits nonzero if expectations fail. Wait 60 seconds or restart between repeated runs if the login limiter returns 429. --skip-wait omits the real-time expiry demonstration.
 
----
+| Demo | Vulnerable mode | Secure mode |
+|---|---|---|
+| Login email `' OR '1'='1' --`, wrong password | Login bypass | Generic error |
+| Student opens another student's /tickets/id | Ticket shown | 404 |
+| Guessed event_id*1000+user_id at the door | WELCOME | INVALID TICKET |
+| Immediate repeat of a valid code | WELCOME again | ALREADY USED |
+| Same screenshot after 61 seconds | WELCOME | EXPIRED CODE |
+| Stored flight or event edited without re-signing | WELCOME | INVALID TICKET |
+| Student opens organizer page (supporting check) | 403 | 403 |
 
-## 🏴 Attack Demo (Step 13)
+The insecure door admits any string by design. Code issuance remains student/owner-only even in vulnerable mode. Ticket formats differ between modes: use fresh demo registrations, or reissue legacy/vulnerable tickets with reissue_tickets.py before using them in secure mode.
 
-With the app running in both modes, run:
+For screenshots, use the printed event/ticket IDs to show the mode banner, IDOR response and door results. For a manual secure demonstration, log in as student two, open the ticket and copy its displayed payload into the organizer's check-in page in a separate browser session. Capture WELCOME, immediate ALREADY USED and EXPIRED CODE after 61 seconds. No camera scanner is bundled; a QR reader that pastes text or the plain input field works.
 
-```bash
-python demo_attacks.py
+## Tests
+Unit/route tests need neither PostgreSQL nor OpenSky. Flight calls are mocked or disabled.
+```powershell
+$env:SECURE_MODE='false'
+python -m pytest -q
+$env:SECURE_MODE='true'
+python -m pytest -q
 ```
+Both suites explicitly exercise secure and vulnerable boundaries.
 
-| # | Attack | VULNERABLE result | SECURE result |
-|---|---|---|---|
-| 1 | SQL injection at login (`admin@x.com' --`) | Logs in as admin | Rejected + LOGIN_FAIL logged |
-| 2 | Change `/tickets/12` → `/tickets/13` | Shows another student's ticket | 404 |
-| 3 | Guess ticket code `3001` at check-in | Accepted | INVALID TICKET + logged |
-| 4 | Edit one character of a real code | Accepted | INVALID TICKET + logged |
-| 5 | Scan same ticket twice | Accepted both times | ALREADY USED + logged |
-| 6 | 6 wrong passwords in a row | Unlimited guesses | Lockout message |
-| 7 | Student visits `/admin/audit` | Page loads | 403 + ACCESS_DENIED logged |
-| 8 | 15 rapid login POSTs | All processed | 429 after the limit |
-| 9 | View `users` table in Supabase | Plaintext passwords | bcrypt hashes |
+Optional PostgreSQL + HTTP tests require the configured DB role to create schemas:
+```powershell
+$env:RUN_DB_TESTS='true'
+python -m pytest tests/test_integration.py -q -s
+$env:RUN_DB_TESTS='false'
+```
+These create randomly named test schemas, seed them, start a real loopback HTTP server in each mode, run the attack script (including each 61-second wait), then drop only those generated schemas. Public application rows are untouched.
 
----
+## Security design and limitations
+- Static signature: HMAC-SHA256(TICKET_KEY, tid|event_id|user_id|callsign|icao24), first 24 hex characters.
+- Rotating code: HMAC-SHA256(tsecret, tid|window), first 8 hex characters. Payload is tid.window.code; tsecret never leaves the backend.
+- Windows last 30 seconds, with current ±1 accepted. A captured current code can remain valid roughly 30–60 seconds, depending on capture time. The countdown shows rotation time, not the full skew allowance.
+- One conditional PostgreSQL update consumes the ticket. Replaying the same window or racing scans cannot admit it twice.
+- Flight fields are public metadata. Security comes from keys. Rotation does not prevent live sharing, relay or the wrong person redeeming a shared code first.
+- Eight hex characters provide a 32-bit online guessing space; rate limiting supports this control.
+- Limiter storage is single-process memory and resets on restart. Default 200/hour; login POST 10/min, registration 20/min, check-in 60/min. The owned code endpoint uses 900/hour instead of the default to allow 5-second polling.
+- Flask sessions are signed client-side cookies, not encrypted or server-stored. Keys/tsecret are never placed in cookies. Sessions last 30 minutes with sliding renewal.
+- No HTTPS locally, no MFA, no email verification, no account lockout, no audit log and no dedicated CSRF tokens. SameSite=Lax is partial CSRF mitigation. Logout remains GET.
+- Event datetimes use the server's local time; run the classroom server in Asia/Karachi and keep its clock correct.
+- Migration and the optional least-privilege role must be applied to an existing deployed database separately; changing files does not change that database.
 
-## 📄 Report Notes
+## Course documents
+- [Proposal](docs/proposal.md)
+- [STRIDE threats and diagram](docs/threat_analysis.md)
+- [CIA/OWASP mapping](docs/owasp_mapping.md)
+- [Verification and course checklist](docs/verification.md)
+- [Changed-file inventory](docs/changed_files.md)
 
-**Honest limitations** (must state in report):
-- No HTTPS in local demo (cookies need `Secure` flag in production)
-- No email verification
-- No CSRF tokens (add Flask-WTF as optional extra)
-- Rate-limit counters held in memory (reset on restart)
-- No MFA
-
-**Optional extras if time allows:**
-- CSRF protection with Flask-WTF
-- Fernet encryption of attendee data
-- HTTPS with a self-signed certificate
-
----
-
-## 🔎 STRIDE Threat Table
-
-| Asset | STRIDE | Attack | Defence | OWASP |
-|---|---|---|---|---|
-| Login | Spoofing | Repeated password guessing | Lockout + rate limiting | Authentication Failures |
-| Session | Spoofing | Stolen/fixed session cookie | HttpOnly, SameSite, session.clear() on login | Authentication Failures |
-| Tickets | Tampering | Edit or guess a ticket code | HMAC-signed codes, server-side verification | Cryptographic Failures |
-| Event data | Tampering | SQL injection in form fields | Parameterized queries + validation | Injection |
-| Audit log | Repudiation | User denies action | Insert-only log with user, action, time, IP | Logging & Monitoring Failures |
-| Attendee data | Information disclosure | Change ticket ID in URL | Ownership check in query | Broken Access Control |
-| Passwords | Information disclosure | Database leak | bcrypt hashing | Cryptographic Failures |
-| Endpoints | Denial of service | Request flooding | Rate limiting, capacity cap | Insecure Design |
-| Admin pages | Elevation of privilege | Student visits admin URL | Role decorators from server session | Broken Access Control |
+Team: Muhammad Abdullah Rishi (core/DB), Muhammad Amein (authentication/access), Laiba Naeem (tickets/threats/tests). Security comments explain each check for the viva.

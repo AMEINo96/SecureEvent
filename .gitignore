@@ -10,3 +10,6 @@ instance/
 *.egg-info/
 dist/
 build/
+.agents/
+skills-lock.json
+.venv/

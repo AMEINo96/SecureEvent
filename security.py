@@ -1,173 +1,148 @@
-"""
-security.py  –  All security primitives for SecureEvent.
-
-Covers:
-  • Password hashing (bcrypt)                  → Cryptographic Failures
-  • HMAC-signed ticket codes                   → Cryptographic Failures / Insecure Design
-  • Account lockout                            → Authentication Failures
-  • Input validation                           → Injection
-  • Audit logging                              → Logging & Monitoring Failures
-  • Login-required + role-required decorators  → Broken Access Control
-"""
-
-import re
-import hmac
+"""Security primitives shared by Flask, seeding and the viva tests."""
 import hashlib
+import hmac
+import re
 import secrets
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
 from functools import wraps
 
 import bcrypt
-from flask import session, request, abort, redirect
-
+from flask import abort, redirect, session
 import config
 
 
-# ─────────────────────────────────────────────────────────────
-#  Password hashing
-# ─────────────────────────────────────────────────────────────
-
-def hash_password(pw: str) -> str:
-    """Return a bcrypt hash of *pw* (rounds=12)."""
+# Slow salted hashing protects passwords if the database is copied.
+def hash_password(pw):
+    if len(pw.encode()) > 72:
+        raise ValueError("Password must be at most 72 UTF-8 bytes.")
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt(rounds=12)).decode()
 
 
-def check_password(pw: str, hashed: str) -> bool:
-    """Constant-time bcrypt comparison."""
-    return bcrypt.checkpw(pw.encode(), hashed.encode())
-
-
-# ─────────────────────────────────────────────────────────────
-#  HMAC ticket codes
-# ─────────────────────────────────────────────────────────────
-
-def make_ticket(event_id: int, user_id: int) -> str:
-    """
-    SECURE:   <16-hex-random>.<24-char-HMAC>
-    VULNERABLE (demo only): plain integer derived from IDs — guessable & forgeable
-    """
-    if not config.SECURE_MODE:
-        # VULNERABLE (demo only): predictable, no cryptographic signature
-        return str(event_id * 1000 + user_id)
-
-    tid = secrets.token_hex(8)                                   # 16 hex chars
-    msg = f"{tid}|{event_id}|{user_id}".encode()
-    sig = hmac.new(config.TICKET_KEY, msg, hashlib.sha256).hexdigest()[:24]
-    return f"{tid}.{sig}"
-
-
-def verify_ticket(code: str, event_id: int, user_id: int) -> bool:
-    """
-    SECURE:   re-compute HMAC and compare with hmac.compare_digest (timing-safe).
-    VULNERABLE (demo only): accept any string.
-    """
-    if not config.SECURE_MODE:
-        return True  # VULNERABLE (demo only): no verification at all
-
+# Fail closed for malformed/legacy hashes and bcrypt's 72-byte limit.
+def check_password(pw, hashed):
     try:
-        tid, sig = code.split(".", 1)
-    except ValueError:
+        return len(pw.encode()) <= 72 and bcrypt.checkpw(pw.encode(), hashed.encode())
+    except (ValueError, TypeError, AttributeError):
         return False
 
-    msg      = f"{tid}|{event_id}|{user_id}".encode()
-    expected = hmac.new(config.TICKET_KEY, msg, hashlib.sha256).hexdigest()[:24]
-    return hmac.compare_digest(sig, expected)   # constant-time → no timing attack
+
+# Bind a random ticket ID to its owner, event and stored public flight fields.
+def make_ticket(event_id, user_id, callsign, icao24):
+    if not config.SECURE_MODE:
+        return str(event_id * 1000 + user_id)
+    tid = secrets.token_hex(8)
+    return f"{tid}.{ticket_signature(tid, event_id, user_id, callsign, icao24)}"
 
 
-# ─────────────────────────────────────────────────────────────
-#  Audit logging
-# ─────────────────────────────────────────────────────────────
-
-def audit(user_id, action: str, detail: str = ""):
-    """
-    Insert a row into audit_log.  Never raises — logging must never crash a request.
-    Never log passwords or full ticket codes.
-    """
-    try:
-        from db import get_db          # local import avoids circular dependency
-        db  = get_db()
-        cur = db.cursor()
-        cur.execute(
-            "INSERT INTO audit_log (user_id, action, detail, ip) VALUES (%s,%s,%s,%s)",
-            (user_id, action, str(detail)[:255], request.remote_addr),
-        )
-        db.commit()
-        cur.close()
-        db.close()
-    except Exception:
-        pass
+# Only the server's key authenticates flight data; flight data is not a secret.
+def ticket_signature(tid, event_id, user_id, callsign, icao24):
+    message = f"{tid}|{event_id}|{user_id}|{callsign}|{icao24}".encode()
+    return hmac.new(config.TICKET_KEY, message, hashlib.sha256).hexdigest()[:24]
 
 
-# ─────────────────────────────────────────────────────────────
-#  Input validation
-# ─────────────────────────────────────────────────────────────
+# Reject edited ticket fields using a timing-safe signature comparison.
+def verify_ticket(code, event_id, user_id, callsign, icao24):
+    if not config.SECURE_MODE:
+        return True  # Deliberately missing verification: classroom demo only.
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{16}\.[0-9a-f]{24}", code):
+        return False
+    tid, signature = code.split(".")
+    expected = ticket_signature(tid, event_id, user_id, callsign, icao24)
+    return hmac.compare_digest(signature, expected)
 
-EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}$")
+
+# A per-ticket secret generates short-lived codes without exposing that secret.
+def rotating_code(tsecret, tid, window):
+    return hmac.new(bytes(tsecret), f"{tid}|{window}".encode(), hashlib.sha256).hexdigest()[:8]
 
 
-def validate_registration(name: str, email: str, pw: str):
-    """Return an error string or None if inputs are valid."""
-    if not (2 <= len(name.strip()) <= 80):
+# Parse before database lookup; fixed formats reject malformed/unbounded input.
+def parse_payload(payload):
+    if not re.fullmatch(r"[0-9a-f]{16}\.[0-9]{1,12}\.[0-9a-f]{8}", payload):
+        return None
+    tid, window, code = payload.split(".")
+    if str(int(window)) != window:
+        return None
+    return tid, int(window), code
+
+
+# Check authenticity, freshness and replay; the route also performs an atomic UPDATE.
+def verify_payload(reg, payload, now=None):
+    parts = parse_payload(payload)
+    if not parts or not reg or reg["status"] != "active":
+        return "INVALID TICKET"
+    tid, window, code = parts
+    if not verify_ticket(reg["ticket_code"], reg["event_id"], reg["user_id"],
+                         reg["callsign"], reg["icao24"]):
+        return "INVALID TICKET"
+    if tid != reg["ticket_code"].split(".")[0] or not reg["tsecret"]:
+        return "INVALID TICKET"
+    current = int((time.time() if now is None else now) // 30)
+    if abs(window - current) > 1:
+        return "EXPIRED CODE"
+    expected = rotating_code(reg["tsecret"], tid, window)
+    if not hmac.compare_digest(code, expected):
+        return "INVALID TICKET"
+    if reg["checked_in"] or window <= reg["last_window"]:
+        return "ALREADY USED"
+    return "WELCOME"
+
+
+# Enforce database sizes and bcrypt's byte limit before inserting a user.
+def validate_registration(name, email, pw):
+    if not 2 <= len(name.strip()) <= 80:
         return "Name must be 2–80 characters."
-    if not EMAIL_RE.match(email):
+    if len(email) > 120 or not re.fullmatch(r"[^@\s]{1,64}@[^@\s]+", email):
         return "Invalid email address."
-    if len(pw) < 8:
-        return "Password must be at least 8 characters."
-    if pw.lower() == pw:
-        return "Password must contain at least one uppercase letter."
-    if not any(c.isdigit() for c in pw):
-        return "Password must contain at least one digit."
+    if len(pw) < 8 or len(pw.encode()) > 72:
+        return "Password must be at least 8 characters and at most 72 UTF-8 bytes."
+    if not any(c.isupper() for c in pw) or not any(c.isdigit() for c in pw):
+        return "Password must contain an uppercase letter and a digit."
     return None
 
 
-def validate_event(title: str, capacity, date_str: str, deadline_str: str):
-    """Return an error string or None if event fields are valid."""
-    if not (3 <= len(title.strip()) <= 120):
+# Bound capacity and dates; SQL parameters, not validation, stop SQL injection.
+def validate_event(title, capacity, date_str, deadline_str):
+    if not 3 <= len(title.strip()) <= 120:
         return "Title must be 3–120 characters."
     try:
-        cap = int(capacity)
-        if not (1 <= cap <= 5000):
+        if not 1 <= int(capacity) <= 5000:
             return "Capacity must be between 1 and 5000."
     except (ValueError, TypeError):
         return "Capacity must be a whole number."
     try:
-        ev_dt   = datetime.fromisoformat(date_str)
-        dead_dt = datetime.fromisoformat(deadline_str)
-    except ValueError:
+        event = datetime.fromisoformat(date_str)
+        deadline = datetime.fromisoformat(deadline_str)
+        if event.tzinfo or deadline.tzinfo:
+            return "Use local dates without a timezone suffix."
+        if deadline >= event:
+            return "Registration deadline must be before the event date."
+        if event <= datetime.now():
+            return "Event date must be in the future."
+    except (ValueError, TypeError):
         return "Invalid date format."
-    if dead_dt >= ev_dt:
-        return "Registration deadline must be before the event date."
-    if ev_dt <= datetime.now():
-        return "Event date must be in the future."
     return None
 
 
-# ─────────────────────────────────────────────────────────────
-#  Auth decorators
-# ─────────────────────────────────────────────────────────────
-
-def login_required(f):
-    """Redirect unauthenticated visitors to /login."""
-    @wraps(f)
+# Require an authenticated, signed Flask session before private routes.
+def login_required(function):
+    @wraps(function)
     def wrapper(*args, **kwargs):
         if "uid" not in session:
             return redirect("/login")
-        return f(*args, **kwargs)
+        return function(*args, **kwargs)
     return wrapper
 
 
+# Flask stores this session in a signed cookie, not a server-side session store.
+# Roles originate from the database at login, never from a submitted form role.
 def role_required(*roles):
-    """
-    Abort with 403 (and log ACCESS_DENIED) if the current user's role
-    is not in *roles*.  The role is read from the server-side session —
-    never from a URL parameter or form field.
-    """
-    def decorator(f):
-        @wraps(f)
+    def decorator(function):
+        @wraps(function)
         def wrapper(*args, **kwargs):
             if session.get("role") not in roles:
-                audit(session.get("uid"), "ACCESS_DENIED", request.path)
                 abort(403)
-            return f(*args, **kwargs)
+            return function(*args, **kwargs)
         return wrapper
     return decorator

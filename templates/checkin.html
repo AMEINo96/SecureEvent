@@ -13,7 +13,7 @@
 
   <div class="bg-white rounded-2xl shadow p-6 mb-6">
     <form method="POST" class="flex gap-3">
-      <input type="text" name="code" required placeholder="Paste ticket code here…"
+      <input type="text" name="code" required placeholder="Paste or scan ticket payload"
         class="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none">
       <button type="submit"
         class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-5 py-2 rounded-lg text-sm">
@@ -41,6 +41,7 @@
     <p class="text-sm mt-2 text-gray-500">
       {% if result == 'WELCOME' %}Ticket verified. Attendee may enter.
       {% elif result == 'ALREADY USED' %}This ticket was already scanned.
+      {% elif result == 'EXPIRED CODE' %}This code expired. Ask for a fresh code.
       {% else %}Ticket code is invalid or forged.{% endif %}
     </p>
   </div>

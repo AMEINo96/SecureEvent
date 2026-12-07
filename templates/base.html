@@ -17,7 +17,7 @@
     {% if secure %}
       🔒 SECURE MODE — All defences active
     {% else %}
-      ⚠️  VULNERABLE MODE (demo only) — Defences disabled
+      ⚠️  VULNERABLE MODE (demo only) — SQLi, ticket IDOR and ticket verification demos
     {% endif %}
   </div>
   {% endif %}
@@ -36,10 +36,7 @@
             <a href="/events"                   class="text-indigo-200 hover:text-white">Events</a>
             <a href="/organizer/events/new"      class="text-indigo-200 hover:text-white">New Event</a>
           {% endif %}
-          {% if session.role == 'admin' %}
-            <a href="/admin/users" class="text-indigo-200 hover:text-white">Users</a>
-            <a href="/admin/audit" class="text-indigo-200 hover:text-white">Audit Log</a>
-          {% endif %}
+
           <span class="text-indigo-300 border-l border-indigo-500 pl-4">
             {{ session.name }} <span class="text-xs bg-indigo-500 px-2 py-0.5 rounded-full ml-1">{{ session.role }}</span>
           </span>

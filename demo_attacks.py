@@ -1,83 +1,141 @@
+"""Executable before/after demos against a local running Flask server.
+Creates its own events and registrations for the four seeded demo users.
+The local DB_* settings MUST point to the same database/schema as the server.
 """
-demo_attacks.py  –  Step 13: Before-and-after attack demo script
-CS-353 Information Security — SecureEvent
-
-Run this AFTER starting the Flask app (python app.py).
-It fires every attack from the demo table in both SECURE and VULNERABLE modes.
-Study the console output and the /admin/audit page for your report screenshots.
-
-Usage:
-    python demo_attacks.py
-
-Requirements:  pip install requests
-"""
-
+import argparse
+import getpass
+import os
 import time
+import uuid
+from datetime import datetime, timedelta
+
 import requests
-
-BASE = "http://127.0.0.1:5000"
-s    = requests.Session()
-
-SEP  = "\n" + "─" * 60 + "\n"
+from db import db_cursor
+from seed import DEMO_USERS
 
 
-def p(label: str, resp: requests.Response):
-    print(f"  [{resp.status_code}] {label}")
+def run_demo(base, password, secure, wait_seconds=61):
+    outcomes = []
+
+    def record(label, condition):
+        outcomes.append((label, bool(condition)))
+        print(f"{'PASS' if condition else 'FAIL'}: {label}", flush=True)
+
+    def login(email):
+        client = requests.Session()
+        response = client.post(base + "/login", data={"email": email, "password": password},
+                               allow_redirects=False, timeout=10)
+        if response.status_code != 302:
+            raise RuntimeError("Demo login failed. Seed users, check the password, or wait for the login rate limit.")
+        return client
+
+    def check(client, event_id, payload):
+        response = client.post(f"{base}/organizer/events/{event_id}/checkin",
+                               data={"code": payload}, timeout=10)
+        if response.status_code != 200:
+            raise RuntimeError(f"Check-in HTTP {response.status_code}")
+        for result in ("WELCOME", "INVALID TICKET", "EXPIRED CODE", "ALREADY USED"):
+            if f">\n      {result}\n" in response.text:
+                return result
+        raise RuntimeError("Check-in result missing from page")
+
+    organizer = login(DEMO_USERS[1][1])
+    one, two = login(DEMO_USERS[2][1]), login(DEMO_USERS[3][1])
+    title = "Security demo " + uuid.uuid4().hex[:12]
+    event_date = datetime.now() + timedelta(days=7)
+    response = organizer.post(base + "/organizer/events/new", data={
+        "title": title, "description": "Isolated before/after demo fixture",
+        "capacity": 10, "event_date": event_date.isoformat(timespec="minutes"),
+        "reg_deadline": (event_date - timedelta(days=1)).isoformat(timespec="minutes"),
+    }, allow_redirects=False, timeout=10)
+    if response.status_code != 302:
+        raise RuntimeError("Could not create demo event.")
+    with db_cursor() as cur:
+        cur.execute("SELECT id FROM events WHERE title=%s", (title,))
+        event = cur.fetchone()
+        if not event:
+            raise RuntimeError("Local DB settings do not match the server.")
+        event_id = event["id"]
+    for client in (one, two):
+        response = client.post(f"{base}/events/{event_id}/register",
+                               allow_redirects=False, timeout=10)
+        if response.status_code != 302:
+            raise RuntimeError("Demo registration failed.")
+    with db_cursor() as cur:
+        cur.execute("SELECT * FROM registrations WHERE event_id=%s ORDER BY id", (event_id,))
+        regs = cur.fetchall()
+    if len(regs) != 2:
+        raise RuntimeError("Expected two fresh demo registrations.")
+    first, second = regs
+
+    response = requests.post(base + "/login", data={"email": "' OR '1'='1' --",
+                             "password": "wrong"}, allow_redirects=False, timeout=10)
+    record("SQL injection blocked" if secure else "SQL injection bypass demonstrated",
+           response.status_code == (200 if secure else 302))
+    response = one.get(f"{base}/tickets/{second['id']}", timeout=10)
+    record("Ticket IDOR", response.status_code == (404 if secure else 200))
+    record("Student role boundary", one.get(base + "/organizer/events/new", timeout=10).status_code == 403)
+    guess = str(event_id * 1000 + first["user_id"])
+    record("Guessed ticket code", check(organizer, event_id, guess) ==
+           ("INVALID TICKET" if secure else "WELCOME"))
+
+    response = two.get(f"{base}/tickets/{second['id']}/code", timeout=10)
+    response.raise_for_status()
+    payload = response.json()["payload"]
+    record("Valid ticket", check(organizer, event_id, payload) == "WELCOME")
+    record("Immediate replay", check(organizer, event_id, payload) ==
+           ("ALREADY USED" if secure else "WELCOME"))
+    if wait_seconds:
+        print(f"Waiting {wait_seconds}s to replay an expired screenshot…", flush=True)
+        time.sleep(wait_seconds)
+        record("Old screenshot", check(organizer, event_id, payload) ==
+               ("EXPIRED CODE" if secure else "WELCOME"))
+
+    # Only edit this run's fresh fixture, and restore it even if a check fails.
+    # Changing a field without re-signing must invalidate the stored signature.
+    response = one.get(f"{base}/tickets/{first['id']}/code", timeout=10)
+    tamper_payload = response.json().get("payload", guess)
+    with db_cursor() as cur:
+        cur.execute("UPDATE registrations SET callsign=%s WHERE id=%s", ("EDITED", first["id"]))
+    try:
+        record("Edited flight signature", check(organizer, event_id, tamper_payload) ==
+               ("INVALID TICKET" if secure else "WELCOME"))
+    finally:
+        with db_cursor() as cur:
+            cur.execute("UPDATE registrations SET callsign=%s WHERE id=%s",
+                        (first["callsign"], first["id"]))
+    # Reuse the payload at a different event: the event-bound lookup must reject it.
+    other_title = title + " other"
+    response = organizer.post(base + "/organizer/events/new", data={
+        "title": other_title, "capacity": 10,
+        "event_date": event_date.isoformat(timespec="minutes"),
+        "reg_deadline": (event_date - timedelta(days=1)).isoformat(timespec="minutes"),
+    }, allow_redirects=False, timeout=10)
+    if response.status_code != 302:
+        raise RuntimeError("Could not create second demo event.")
+    with db_cursor() as cur:
+        cur.execute("SELECT id FROM events WHERE title=%s", (other_title,))
+        other_id = cur.fetchone()["id"]
+        cur.execute("UPDATE registrations SET event_id=%s WHERE id=%s", (other_id, first["id"]))
+    try:
+        record("Edited event signature", check(organizer, other_id, tamper_payload) ==
+               ("INVALID TICKET" if secure else "WELCOME"))
+    finally:
+        with db_cursor() as cur:
+            cur.execute("UPDATE registrations SET event_id=%s WHERE id=%s", (event_id, first["id"]))
+    print(f"Demo event {event_id}; ticket IDs {first['id']}, {second['id']}.", flush=True)
+    return outcomes
 
 
-# ── 1. SQL Injection at login ────────────────────────────────────────────────
-print(SEP + "ATTACK 1 — SQL Injection at login")
-print("  Payload: admin@secureevent.local' -- ")
-r = s.post(f"{BASE}/login",
-           data={"email": "admin@secureevent.local' -- ", "password": "wrong"},
-           allow_redirects=False)
-p("SQLi login attempt (expect 302→events in VULNERABLE, 200 error in SECURE)", r)
-s.get(f"{BASE}/logout")     # clean up
-
-# ── 2. IDOR – view another user's ticket ────────────────────────────────────
-print(SEP + "ATTACK 2 — IDOR: change ticket ID in URL")
-print("  Try GET /tickets/1, /tickets/2, etc. while logged in as a different student.")
-print("  VULNERABLE → shows ticket.  SECURE → 404.")
-
-# ── 3. Guessed ticket code at check-in ──────────────────────────────────────
-print(SEP + "ATTACK 3 — Guessed ticket code at check-in")
-print("  Code submitted: '3001'  (predictable in VULNERABLE mode)")
-
-# ── 4. Modified ticket code ──────────────────────────────────────────────────
-print(SEP + "ATTACK 4 — One character modified in a real ticket code")
-print("  VULNERABLE → accepted.  SECURE → INVALID TICKET + logged.")
-
-# ── 5. Ticket reuse ──────────────────────────────────────────────────────────
-print(SEP + "ATTACK 5 — Scan same ticket twice")
-print("  VULNERABLE → accepted both times.  SECURE → ALREADY USED on 2nd scan.")
-
-# ── 6. Brute force / account lockout ────────────────────────────────────────
-print(SEP + "ATTACK 6 — 6 wrong passwords in a row")
-for i in range(1, 7):
-    r = s.post(f"{BASE}/login",
-               data={"email": "victim@example.com", "password": f"wrong{i}"},
-               allow_redirects=False)
-    p(f"  Attempt {i}", r)
-    time.sleep(0.1)
-print("  VULNERABLE → unlimited guesses.  SECURE → locked after 5 attempts.")
-
-# ── 7. Privilege escalation – student visits admin page ─────────────────────
-print(SEP + "ATTACK 7 — Student visits /admin/audit and /organizer/events/new")
-# (log in as a student first, then hit those URLs manually)
-print("  VULNERABLE → page loads.  SECURE → 403 + ACCESS_DENIED logged.")
-
-# ── 8. Rate limiting flood ───────────────────────────────────────────────────
-print(SEP + "ATTACK 8 — 15 rapid POST /login requests")
-for i in range(15):
-    r = s.post(f"{BASE}/login",
-               data={"email": f"flood{i}@test.com", "password": "badpass"},
-               allow_redirects=False)
-    p(f"  Request {i+1:02d}", r)
-
-# ── 9. Plaintext passwords in DB ─────────────────────────────────────────────
-print(SEP + "ATTACK 9 — Inspect users table")
-print("  VULNERABLE → plaintext passwords visible.")
-print("  SECURE    → bcrypt hashes (e.g. $2b$12$...)")
-print("  Demo: run SELECT email, password_hash FROM users; in Supabase SQL editor.")
-
-print(SEP + "Done. Check /admin/audit for logged events.\n")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="http://127.0.0.1:5000")
+    parser.add_argument("--mode", choices=["secure", "vulnerable"], required=True)
+    parser.add_argument("--skip-wait", action="store_true", help="Skip the 61-second real-time expiry demo")
+    args = parser.parse_args()
+    if not args.base.startswith(("http://127.0.0.1:", "http://localhost:")):
+        parser.error("This attack demo is restricted to your local classroom server.")
+    password = os.getenv("DEMO_PASSWORD") or getpass.getpass("Seeded demo password: ")
+    results = run_demo(args.base.rstrip("/"), password, args.mode == "secure",
+                       wait_seconds=0 if args.skip_wait else 61)
+    raise SystemExit(0 if all(ok for _, ok in results) else 1)
