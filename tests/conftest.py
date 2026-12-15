@@ -15,6 +15,8 @@ import config
 @pytest.fixture(autouse=True)
 def no_flights(monkeypatch):
     monkeypatch.setattr(config, "FLIGHT_API_ENABLED", False)
+    monkeypatch.setattr(config, "FLIGHT_API_PROVIDER", "opensky")
+    monkeypatch.setattr(config, "FR24_API_TOKEN", "")
     monkeypatch.setattr(web, "fetch_flight", lambda: ("QG123", "abcdef"))
 
 

@@ -23,12 +23,36 @@ Put the two independently generated values into SECRET_KEY and TICKET_KEY. Fill 
 | TICKET_KEY | Independent HMAC key, required, random 32+ characters |
 | SECURE_MODE | true by default; false enables only the three classroom weaknesses |
 | FLIGHT_API_ENABLED | **false by default** for reliable offline demos |
+| FLIGHT_API_PROVIDER | `flightradar24` for FR24; `opensky` retains the original source |
+| FR24_API_TOKEN | Private bearer token from an active Flightradar24 **API** subscription |
 | SESSION_COOKIE_SECURE | false for local HTTP; true when served over HTTPS |
 | OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET | Optional OAuth2 client credentials |
 | OPENSKY_ACCESS_TOKEN | Optional current bearer token instead of client credentials |
 | DEMO_PASSWORD | Optional local seed/demo password; otherwise requested privately |
 
 No OpenSky credentials are required with FLIGHT_API_ENABLED=false. It generates a QG + three-digit callsign and random six-hex ICAO24. With the flag true, optional OAuth2 credentials authenticate the API call; failures, malformed data, empty results and timeouts fall back automatically. Requests share a three-second timeout budget, though DNS/socket behaviour can exceed an exact wall-clock deadline. Check-in never calls OpenSky. See the [official OpenSky authentication documentation](https://openskynetwork.github.io/opensky-api/rest.html#authentication).
+
+### Flightradar24 live connection
+For the project's free live source, use OpenSky instead:
+```ini
+FLIGHT_API_ENABLED=true
+FLIGHT_API_PROVIDER=opensky
+```
+No credentials are required for the anonymous current-aircraft endpoint while it is available and within its request allowance. This is the provider specified by the project brief. Run `python check_flight_api.py` to verify a real API response; it never treats a generated fallback as live data. Restart Flask, then register for a new event to obtain a live callsign/ICAO24. Existing tickets keep their signed fields. On API failure or exhausted allowance, registration retains the required offline fallback. The paid FR24 option below is optional.
+
+Obtain a token in **Key management** at the [Flightradar24 API portal](https://fr24api.flightradar24.com). API access requires its own active subscription; a Flightradar24 website/app subscription is separate. See [authentication](https://fr24api.flightradar24.com/docs/authentication) and [getting started](https://fr24api.flightradar24.com/docs/getting-started).
+
+Set these values privately in `.env`:
+```ini
+FLIGHT_API_ENABLED=true
+FLIGHT_API_PROVIDER=flightradar24
+FR24_API_TOKEN=YOUR_PRIVATE_API_TOKEN
+```
+Run `python check_flight_api.py`. It reports CONNECTED only after receiving a valid callsign/ICAO24 pair from the real FR24 endpoint. Missing tokens, denied permissions, exhausted credits, malformed data and timeouts produce an explicit failure with a nonzero exit code. It never reports a generated fallback as live data and never prints the token.
+
+Restart Flask after configuring the token, then register for a new event. The server requests `/api/live/flight-positions/full` with a limited sample, using Bearer authentication and `Accept-Version: v1`. It stores the aircraft's `callsign` and `hex` (ICAO24), not the FR24 flight ID, in the existing signed ticket fields. No database migration is needed. Existing tickets retain their original signed flight fields; changing those fields manually invalidates their signatures.
+
+Each new registration makes a provider request that can consume API credits. If FR24 fails, registration still uses the pseudo-flight fallback as required by the original prototype; use the diagnostic to distinguish real connectivity from fallback. This integrates flight metadata at registration, not a continuously updating radar map. Check-in never contacts either flight provider.
 
 ### Database
 For a fresh database, run schema.sql in Supabase SQL Editor. For an existing database:
