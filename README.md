@@ -144,34 +144,39 @@ These create randomly named test schemas, seed them, start a real loopback HTTP 
 - [Verification and course checklist](docs/verification.md)
 - [Changed-file inventory](docs/changed_files.md)
 
-<<<<<<< Updated upstream
-Team: Muhammad Abdullah Rishi (core/DB), Muhammad Amein (authentication/access), Laiba Naeem (tickets/threats/tests). Security comments explain each check for the viva.
-=======
-**Honest limitations** (for report):
-- No HTTPS in local demo (cookies need `Secure` flag in production)
-- No email verification
-- No CSRF tokens (add Flask-WTF as optional extra)
-- Rate-limit counters held in memory (reset on restart)
-- No MFA
+## Team
 
-**Optional extras if time allows:**
-- CSRF protection with Flask-WTF
-- Fernet encryption of attendee data
-- HTTPS with a self-signed certificate
+- Muhammad Abdullah Rishi (Core/Database)
+- Muhammad Amein (Authentication/Access Control)
+- Laiba Naeem (Tickets/Threats/Tests)
+
+Security comments explain the security checks for the viva.
+
+## Honest limitations
+
+- No HTTPS in the local demo (production requires HTTPS and Secure cookies).
+- No email verification.
+- No dedicated CSRF tokens (Flask-WTF can be added).
+- Rate-limit counters are stored in memory and reset on restart.
+- No MFA.
+- No persistent audit log or account lockout.
+
+## Optional improvements
+
+- CSRF protection with Flask-WTF.
+- Fernet encryption for sensitive attendee data.
+- HTTPS with a valid TLS certificate.
 
 ---
 
-## 🔎 STRIDE Threat Table
+## STRIDE Threat Table
 
 | Asset | STRIDE | Attack | Defence | OWASP |
 |---|---|---|---|---|
-| Login | Spoofing | Repeated password guessing | Lockout + rate limiting | Authentication Failures |
-| Session | Spoofing | Stolen/fixed session cookie | HttpOnly, SameSite, session.clear() on login | Authentication Failures |
-| Tickets | Tampering | Edit or guess a ticket code | HMAC-signed codes, server-side verification | Cryptographic Failures |
-| Event data | Tampering | SQL injection in form fields | Parameterized queries + validation | Injection |
-| Audit log | Repudiation | User denies action | Insert-only log with user, action, time, IP | Logging & Monitoring Failures |
-| Attendee data | Information disclosure | Change ticket ID in URL | Ownership check in query | Broken Access Control |
-| Passwords | Information disclosure | Database leak | bcrypt hashing | Cryptographic Failures |
-| Endpoints | Denial of service | Request flooding | Rate limiting, capacity cap | Insecure Design |
-| Admin pages | Elevation of privilege | Student visits admin URL | Role decorators from server session | Broken Access Control |
->>>>>>> Stashed changes
+| Login | Spoofing | Repeated password guessing | Rate limiting and bcrypt password hashing | A07: Identification and Authentication Failures |
+| Session | Spoofing | Stolen or fixed session cookie | HttpOnly, SameSite, session.clear() on login | A07: Identification and Authentication Failures |
+| Tickets | Tampering | Edit or guess a ticket code | HMAC-signed codes, server-side verification | A02: Cryptographic Failures |
+| Event data | Tampering | SQL injection in form fields | Parameterized queries and validation | A03: Injection |
+| Attendee data | Information Disclosure | Change ticket ID in URL | Ownership check in query | A01: Broken Access Control |
+| Endpoints | Denial of Service | Request flooding | Rate limiting and capacity limits | A04: Insecure Design |
+| Admin pages | Elevation of Privilege | Student visits admin URL | Role decorators from server session | A01: Broken Access Control |
