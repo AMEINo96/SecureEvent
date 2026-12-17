@@ -86,7 +86,6 @@ def test_migration_and_reissue(database, monkeypatch):
     with conn, conn.cursor() as cur:
         cur.execute("ALTER TABLE users ADD COLUMN failed_attempts INTEGER DEFAULT 0")
         cur.execute("ALTER TABLE users ADD COLUMN locked_until TIMESTAMP")
-        cur.execute("CREATE TABLE audit_log (id SERIAL PRIMARY KEY, detail TEXT)")
         cur.execute("ALTER TABLE registrations DROP COLUMN callsign, DROP COLUMN icao24, DROP COLUMN tsecret, DROP COLUMN last_window")
         cur.execute("""INSERT INTO events (organizer_id,title,event_date,reg_deadline,capacity)
             VALUES (2,'Legacy','2099-01-03','2099-01-02',10) RETURNING id""")
@@ -108,8 +107,6 @@ def test_migration_and_reissue(database, monkeypatch):
                                       reg["callsign"], reg["icao24"])
         cur.execute("SELECT * FROM users LIMIT 1")
         assert "failed_attempts" not in cur.fetchone()
-        cur.execute("SELECT to_regclass('audit_log') AS name")
-        assert cur.fetchone()["name"] is None
         cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid='registrations'::regclass")
         assert cur.fetchone()["relrowsecurity"]
 

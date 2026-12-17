@@ -74,8 +74,19 @@ def test_rate_limit(client, cursor):
 
 
 def test_deleted_routes(client):
-    for path in ["/admin/audit", "/admin/users"]:
-        assert client.get(path).status_code == 404
+    assert client.get("/admin/users").status_code == 404
+
+
+def test_workflow_navigation(client, signed_in):
+    with client.get("/workflow") as page:
+        assert page.status_code == 200
+        assert page.mimetype == "text/html"
+        assert b"Back to SecureEvent" in page.data
+    assert b'href="/workflow"' in signed_in.get("/missing").data
+    client.get("/logout")
+    for path in ("/login", "/register"):
+        assert b'href="/workflow"' in client.get(path).data
+    assert client.get("/workflow").status_code == 200
 
 
 @pytest.mark.parametrize("secure", [False, True])

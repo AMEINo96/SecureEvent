@@ -8,7 +8,8 @@ from datetime import datetime
 import psycopg2
 import qrcode
 import qrcode.image.svg
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import (Flask, abort, flash, jsonify, redirect, render_template, request,
+                   send_from_directory, session, url_for)
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
@@ -61,6 +62,11 @@ def rate_limit_handler(error):
 @app.route("/")
 def index():
     return redirect(url_for("events" if "uid" in session else "login"))
+
+
+@app.get("/workflow")
+def workflow():
+    return send_from_directory(app.root_path, "workflow.html")
 
 
 @app.route("/register", methods=["GET", "POST"])

@@ -1,8 +1,7 @@
 -- Existing SecureEvent database: back up first; stop Flask during migration.
--- Removes the requested obsolete audit history and lockout state.
+-- Removes obsolete lockout state.
 -- Run using the schema-owner connection in Supabase SQL Editor.
 BEGIN;
-DROP TABLE IF EXISTS audit_log;
 ALTER TABLE users DROP COLUMN IF EXISTS failed_attempts;
 ALTER TABLE users DROP COLUMN IF EXISTS locked_until;
 -- Nullable during migration: SQL cannot sign old tickets without TICKET_KEY.

@@ -84,9 +84,8 @@ Relative paths are from the project root. Removed tooling files remain on disk b
 - `.agents/skills/supabase/references/skill-feedback.md`
 - `skills-lock.json`
 - `templates/admin_users.html`
-- `templates/audit.html`
 
 ## Local configuration and runtime
 
-- `.env`: set `FLIGHT_API_ENABLED=false` and `SESSION_COOKIE_SECURE=false`; existing credentials retained privately.
+- `.env`: set `FLIGHT_API_ENABLED=true` for live provider integration, or `false` for offline demos, and set `SESSION_COOKIE_SECURE=false` for local HTTP.
 - `.venv/`: Python 3.11 environment created and dependencies installed; ignored by Git.

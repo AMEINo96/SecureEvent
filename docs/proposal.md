@@ -21,4 +21,4 @@ At the door, Flask verifies the stored signature, the rotating HMAC, a current Â
 | Muhammad Amein [M2] | bcrypt login, parameterized queries, roles, ownership, validation and supporting rate limits |
 | Laiba Naeem [M3] | HMAC, rotating QR, flight binding, one-time check-in, STRIDE and demo evidence |
 
-Every member studies security.py and the commented route checks, runs both demo modes and explains the security mapping. Deliverables include runnable code, migration and seed scripts, offline tests, real PostgreSQL/HTTP tests, threat analysis and before/after demo instructions. Account lockout, audit logging and role-changing UI are outside the final scope.
+Every member studies security.py and the commented route checks, runs both demo modes and explains the security mapping. Deliverables include runnable code, migration and seed scripts, offline tests, real PostgreSQL/HTTP tests, threat analysis and before/after demo instructions. Account lockout, activity logging and role-changing UI are outside the final scope.
